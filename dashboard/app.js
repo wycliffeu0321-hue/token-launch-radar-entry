@@ -1,7 +1,7 @@
 // Launch Radar dashboard. Reads window.RADAR (written beside dashboard/ by main.ts) and renders
-// four tabs — the ranked board, a compare view, a what-if sandbox and the full method — plus one
-// detail page per protocol. No network, no framework: every byte on screen comes from data.js,
-// and the arithmetic it shows is the model's own.
+// five tabs — the ranked board, a compare view, a what-if sandbox, the tokenized evidence table
+// and the full method — plus one detail page per protocol. No network, no framework: every byte
+// on screen comes from data.js, and the arithmetic it shows is the model's own.
 (function () {
   'use strict';
 
@@ -9,11 +9,13 @@
   var app = document.getElementById('board');
   if (!DATA || !app) return;
   var ROWS = DATA.rows;
+  var TOK = DATA.tokenized_rows || [];
   var bySlug = {};
   ROWS.forEach(function (r) { bySlug[r.slug] = r; });
 
   var state = { q: '', cat: 'all', chain: 'all', watch: false, sort: 'rank', dir: 1 };
   var sb = { scale: 1, gw: 1, aw: 1 };
+  var tokState = { sort: 'tvl_usd', dir: -1 };
 
   // Pins: a working shortlist the reader builds from the board. Persisted in localStorage when
   // the browser allows it, held in memory otherwise; capped at 8, and never written by the page
@@ -97,7 +99,8 @@
       return '<a href="' + href + '"' + (active === id ? ' class="active"' : '') + '>' + label + '</a>';
     }
     return '<nav class="tabs">' + tab('board', 'BOARD', '#/') + tab('compare', 'COMPARE', '#/compare') +
-      tab('sandbox', 'SANDBOX', '#/sandbox') + tab('method', 'METHOD', '#/method') + '</nav>';
+      tab('sandbox', 'SANDBOX', '#/sandbox') + tab('tokenized', 'TOKENIZED', '#/tokenized') +
+      tab('method', 'METHOD', '#/method') + '</nav>';
   }
 
   function modelHtml() {
@@ -422,6 +425,126 @@
     window.scrollTo(0, 0);
   }
 
+  // Tokenized: the model's evidence base, shown in full — every protocol that already records a
+  // token, with the market-cap-to-TVL ratio each one measured. None of these is a launch
+  // candidate; the 128 carrying a ratio are the sample the Method tab's multiples are medians of.
+  function tokSorted() {
+    var k = tokState.sort, d = tokState.dir;
+    return TOK.slice().sort(function (a, b) {
+      var va = a[k], vb = b[k];
+      if (va === null && vb === null) return b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1);
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      var diff = va - vb;
+      if (diff !== 0) return diff * d;
+      return b.tvl_usd - a.tvl_usd;
+    });
+  }
+
+  function renderTokRows() {
+    var wrap = document.getElementById('tokWrap');
+    if (!wrap) return;
+    function th(label, key) {
+      var dir = tokState.sort === key ? ' <span class="dir">' + (tokState.dir === 1 ? '&#9650;' : '&#9660;') + '</span>' : '';
+      return '<th class="sortable n" data-toksort="' + key + '">' + label + dir + '</th>';
+    }
+    wrap.innerHTML = '<table class="board static"><thead><tr><th>PROTOCOL</th><th>CATEGORY</th>' +
+      th('TVL', 'tvl_usd') + th('MARKET CAP', 'mcap_usd') + th('MCAP / TVL', 'ratio') + '</tr></thead><tbody>' +
+      tokSorted().map(function (t) {
+        return '<tr><td class="proto"><span class="nm">' + esc(t.name) + '</span>' +
+          (t.symbol ? '<span class="sym">' + esc(t.symbol) + '</span>' : '') +
+          '<span class="sl">' + esc(t.slug) + '</span></td>' +
+          '<td class="cat">' + esc(t.category === null ? 'Uncategorized' : t.category) + '</td>' +
+          '<td class="n">' + fmtUsd(t.tvl_usd) + '</td>' +
+          '<td class="n">' + (t.mcap_usd === null ? '<span class="mut">not recorded</span>' : fmtFull(t.mcap_usd)) + '</td>' +
+          '<td class="n imp">' + (t.ratio === null ? '<span class="mut">&mdash;</span>' : t.ratio.toFixed(3) + 'x') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    wrap.querySelectorAll('th[data-toksort]').forEach(function (thEl) {
+      thEl.addEventListener('click', function () {
+        var k = thEl.getAttribute('data-toksort');
+        if (tokState.sort === k) tokState.dir = -tokState.dir;
+        else { tokState.sort = k; tokState.dir = -1; }
+        renderTokRows();
+      });
+    });
+  }
+
+  function renderTokenized() {
+    var withRatio = TOK.filter(function (t) { return t.ratio !== null; }).length;
+    app.innerHTML = headerHtml() + tabsHtml('tokenized') +
+      '<section class="panel"><h3>ALREADY TOKENIZED — THE CALIBRATION SET</h3>' +
+      '<p class="note">These ' + TOK.length + ' protocols already record a token in the snapshot, so none of them is a launch candidate and none appears on the board. ' +
+      'They are the model\'s calibration set: the ' + withRatio + ' with a recorded market cap produce the multiples on the Method tab; ' +
+      'the other ' + (TOK.length - withRatio) + ' record a token but no market cap in this snapshot, so they carry no ratio. ' +
+      'The board\'s category multiples are medians of the ratios in the last column — sort by it to inspect the evidence row by row.</p>' +
+      '<div id="tokWrap"></div></section>' + footerHtml();
+    app.setAttribute('aria-busy', 'false');
+    renderTokRows();
+    window.scrollTo(0, 0);
+  }
+
+  // Charts for the Method tab: inline SVG drawn from window.RADAR at render time. The scatter
+  // plots every board row (log TVL against log implied value, watchlist in amber); the histogram
+  // buckets the measured mcap/TVL ratios of the calibration set and marks the global median.
+  function scatterSvg() {
+    var W = 620, H = 176, L = 66, R = 10, T = 10, B = 24;
+    var iw = W - L - R, ih = H - T - B;
+    var loT = Infinity, hiT = -Infinity, loI = Infinity, hiI = -Infinity;
+    ROWS.forEach(function (r) {
+      var lt = Math.log10(Math.max(r.tvl_usd, 1)), li = Math.log10(Math.max(r.implied_value_usd, 1));
+      if (lt < loT) loT = lt; if (lt > hiT) hiT = lt;
+      if (li < loI) loI = li; if (li > hiI) hiI = li;
+    });
+    loT = Math.floor(loT); hiT = Math.ceil(hiT); loI = Math.floor(loI); hiI = Math.ceil(hiI);
+    function X(v) { return L + (Math.log10(Math.max(v, 1)) - loT) / (hiT - loT) * iw; }
+    function Y(v) { return T + ih - (Math.log10(Math.max(v, 1)) - loI) / (hiI - loI) * ih; }
+    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter plot of TVL against implied value for every board row">';
+    s += '<rect class="frame" x="' + L + '" y="' + T + '" width="' + iw + '" height="' + ih + '"/>';
+    for (var e = loT; e <= hiT; e++) {
+      s += '<text class="lab" x="' + X(Math.pow(10, e)).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + fmtUsd(Math.pow(10, e)) + '</text>';
+    }
+    for (var f = loI; f <= hiI; f++) {
+      s += '<text class="lab" x="' + (L - 6) + '" y="' + (Y(Math.pow(10, f)) + 3).toFixed(1) + '" text-anchor="end">' + fmtUsd(Math.pow(10, f)) + '</text>';
+    }
+    s += ROWS.map(function (r) {
+      return '<circle class="dot' + (r.watchlist ? ' wl' : '') + '" cx="' + X(r.tvl_usd).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) + '" r="2.6"/>';
+    }).join('');
+    return s + '</svg>';
+  }
+
+  function histSvg() {
+    var ratios = TOK.filter(function (t) { return t.ratio !== null; }).map(function (t) { return t.ratio; });
+    var buckets = [
+      { lo: 0, hi: 0.1, label: '0–0.1' }, { lo: 0.1, hi: 0.25, label: '0.1–0.25' },
+      { lo: 0.25, hi: 0.5, label: '0.25–0.5' }, { lo: 0.5, hi: 1, label: '0.5–1' },
+      { lo: 1, hi: 2, label: '1–2' }, { lo: 2, hi: Infinity, label: '2+' }
+    ];
+    var counts = buckets.map(function (b) {
+      return ratios.filter(function (r) { return r >= b.lo && r < b.hi; }).length;
+    });
+    var med = DATA.model.global_median;
+    var medAt = 0;
+    buckets.forEach(function (b, i) { if (med >= b.lo && med < b.hi) medAt = i; });
+    var max = Math.max.apply(null, counts.concat([1]));
+    var W = 620, H = 172, L = 10, R = 10, T = 22, B = 20;
+    var iw = W - L - R, ih = H - T - B;
+    var bw = iw / buckets.length;
+    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Histogram of the measured market-cap-to-TVL ratios">';
+    buckets.forEach(function (b, i) {
+      var h = counts[i] / max * ih;
+      var x = L + i * bw + 5, w = bw - 10, y = T + ih - h;
+      var cx = (L + i * bw + bw / 2).toFixed(1);
+      s += '<rect class="bar' + (i === medAt ? ' med' : '') + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h.toFixed(1) + '"/>';
+      s += '<text class="lab" x="' + cx + '" y="' + (y - 4).toFixed(1) + '" text-anchor="middle">' + counts[i] + '</text>';
+      s += '<text class="lab" x="' + cx + '" y="' + (H - 5) + '" text-anchor="middle">' + b.label + '</text>';
+      if (i === medAt) {
+        s += '<line class="medline" x1="' + cx + '" y1="14" x2="' + cx + '" y2="' + y.toFixed(1) + '"/>';
+        s += '<text class="med" x="' + cx + '" y="10" text-anchor="middle">GLOBAL MEDIAN ' + med.toFixed(3) + 'x</text>';
+      }
+    });
+    return s + '</svg>';
+  }
+
   // Method: the long-form methodology — the screen, the formula piece by piece, and the complete
   // table of category multiples the board priced with.
   function renderMethod() {
@@ -455,14 +578,24 @@
       '<div class="def"><b>Chain adjustment</b><span>1 + min(chains &minus; 1, 4) &times; 0.03. Each additional chain a protocol already operates on widens the wallet base a launch would reach.</span></div>' +
       '</div>' +
       '<p class="note">Rank is by implied value alone, ties broken by TVL then slug, so the board is reproducible byte for byte from the snapshot. The Sandbox tab re-runs this formula with the adjustments re-weighted, live.</p></section>' +
+      '<section class="panel"><h3>THE EVIDENCE IN PICTURES</h3>' +
+      '<div class="chart-title">Every candidate: TVL vs implied value</div>' + scatterSvg() +
+      '<p class="note">One dot per board row (' + ROWS.length + '), amber for the ' + t.watchlist_size + ' watchlist protocols. Both axes are log scale: ' +
+      'a candidate\'s height above the diagonal band is its multiple and adjustments at work — the same TVL prices higher where the category median and the growth, age and chain adjustments compound.</p>' +
+      '<div class="chart-title">Where the multiples come from: the ' + m.tokenized_samples + ' measured ratios</div>' + histSvg() +
+      '<p class="note">The market-cap-to-TVL ratio of every tokenized protocol in the snapshot that records a market cap — the full sample behind the multiples, ' +
+      'row by row on the Tokenized tab. Most measured ratios sit under 0.5x, which is why the global median of ' + fmtMult(m.global_median) + ' — not an assumed round number — anchors the categories without three samples of their own.</p></section>' +
       '<section class="panel"><h3>CATEGORY MULTIPLES — THE COMPLETE TABLE</h3>' +
       '<p class="note">Every category the board prices, the tokenized sample count behind its multiple, and the multiple used. ' +
       'Categories marked global median had fewer than 3 tokenized protocols in the snapshot and borrow the global median of ' + fmtMult(m.global_median) + '.</p>' +
       '<table class="mult-table full"><tr><th>CATEGORY</th><th>TOKENIZED SAMPLES</th><th>MEDIAN MCAP/TVL</th><th>BASIS</th></tr>' + catRows + '</table></section>' +
       '<section class="panel"><h3>FARM PLANS</h3>' +
-      '<p class="note">Every board row carries a five-step farm plan drawn from its category\'s playbook: wallet setup with a position-size band set by the protocol\'s own TVL tier ' +
-      'and a per-chain gas estimate; the category\'s core action; its weekly mechanic, with the minutes it takes; a hold duration shaped by the protocol\'s age; and a risk-and-exit step. ' +
-      'The board shows each plan\'s cost as a setup figure and a weekly time figure, and the detail page for each protocol prints the plan in full.</p></section>' +
+      '<p class="note">Every board row carries a farm plan of six steps — seven for a watchlist protocol, which adds a priority step — drawn from its category\'s playbook and the row\'s own figures: ' +
+      'wallet setup stating its cost, with a position-size band set by the protocol\'s TVL tier and a per-chain gas estimate; the category\'s core action; its weekly mechanic with the minutes it takes, ' +
+      'plus a momentum line read from the sign of the protocol\'s own 7-day TVL change (growers bring the second tranche forward, decliners stage in smaller with a tighter review); ' +
+      'a hold-and-exit discipline step whose horizon in weeks is tied to the protocol\'s listed age — older protocols get the shorter horizon — with claim and vesting checks; ' +
+      'a records step, logging every action with its date, transaction count and running cost so a snapshot or claim can be evidenced; and a risk-and-exit step. ' +
+      'The board shows each plan\'s setup and weekly time; the detail page prints a plan summary — setup, weekly minutes, hold horizon, step count — and the plan in full.</p></section>' +
       footerHtml();
     app.setAttribute('aria-busy', 'false');
     window.scrollTo(0, 0);
@@ -516,6 +649,12 @@
       '<p class="note">Implied = ' + fmtFull(r.tvl_usd) + ' &times; ' + fmtMult(r.multiple) + ' &times; ' + r.growth_adj.toFixed(3) +
       ' &times; ' + r.age_adj.toFixed(3) + ' &times; ' + r.chain_adj.toFixed(3) + ' = ' + fmtFull(r.implied_value_usd) + '.</p></section>' +
       '<section class="panel"><h3>FARM PLAN &mdash; SETUP ABOUT ' + fmtUsd(r.est_setup_usd) + ', THEN ' + r.est_weekly_min + ' MIN/WK</h3>' +
+      '<div class="planstrip">' +
+      '<div class="pstat"><span>SETUP</span><b>' + fmtFull(r.est_setup_usd) + '</b></div>' +
+      '<div class="pstat"><span>WEEKLY TIME</span><b>' + r.est_weekly_min + ' min</b></div>' +
+      '<div class="pstat"><span>HOLD HORIZON</span><b>' + r.hold_weeks + ' weeks</b></div>' +
+      '<div class="pstat"><span>PLAN STEPS</span><b>' + r.farm_steps.length + '</b></div>' +
+      '</div>' +
       '<ol class="steps">' + steps + '</ol>' +
       '<p class="note">' + esc(r.name) + ' records no token in this snapshot (no CoinGecko id and no symbol in its DefiLlama record). That is the snapshot\'s record, not proof that no token exists.</p></section>' +
       footerHtml();
@@ -537,6 +676,7 @@
     }
     if (h.indexOf('#/compare') === 0) { renderCompare(); return; }
     if (h.indexOf('#/sandbox') === 0) { renderSandbox(); return; }
+    if (h.indexOf('#/tokenized') === 0) { renderTokenized(); return; }
     if (h.indexOf('#/method') === 0) { renderMethod(); return; }
     var qi = h.indexOf('?');
     if (qi >= 0) {

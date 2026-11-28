@@ -202,6 +202,24 @@ table.board.static tbody tr:hover { background: transparent; }
 .chg-up { color: var(--green); }
 .chg-dn { color: var(--red); }
 
+/* Tokenized, charts, plan summary */
+td.proto .sym { color: var(--amber); font-family: var(--mono); font-size: 11px; margin-left: 7px; letter-spacing: 0.5px; }
+.chart-title { font-family: var(--mono); font-size: 12.5px; color: var(--ink); margin: 14px 0 4px; }
+.chart-title:first-of-type { margin-top: 2px; }
+svg.chart { width: 100%; height: auto; display: block; }
+svg.chart .frame { fill: none; stroke: var(--line); }
+svg.chart .dot { fill: var(--green); opacity: 0.5; }
+svg.chart .dot.wl { fill: var(--amber); opacity: 0.95; }
+svg.chart .bar { fill: var(--green-dim); }
+svg.chart .bar.med { fill: var(--green); }
+svg.chart .lab { fill: var(--muted); font-family: var(--mono); font-size: 10px; }
+svg.chart .med { fill: var(--amber); font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
+svg.chart .medline { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 3 2; }
+.planstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 9px; margin: 0 0 12px; }
+.pstat { border: 1px solid var(--line); background: var(--panel-2); padding: 8px 10px; }
+.pstat span { display: block; color: var(--muted); font-size: 10.5px; letter-spacing: 1px; }
+.pstat b { font-family: var(--mono); font-size: 15px; }
+
 /* Method */
 .formula-box { font-family: var(--mono); font-size: 12.5px; line-height: 1.65; border: 1px solid var(--line); background: var(--panel-2); padding: 10px 12px; }
 .defs { margin-top: 6px; }
