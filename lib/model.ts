@@ -71,6 +71,23 @@ export interface RadarRow {
   farm_steps: string[];
   est_setup_usd: number;
   est_weekly_min: number;
+  hold_weeks: number;
+}
+
+/**
+ * One already-tokenized protocol: the model's evidence base. These never appear on the board —
+ * a token already exists, so there is no launch to rank — but the ones carrying a recorded market
+ * cap are exactly the sample the category multiples are medians of, so the dashboard shows them
+ * all, with the ratio each one measured.
+ */
+export interface TokenizedRow {
+  slug: string;
+  name: string;
+  symbol: string | null;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number | null;
+  ratio: number | null;
 }
 
 /** A category multiple the board actually used, with the sample count behind it. */
@@ -107,6 +124,7 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   rows: RadarRow[];
+  tokenized_rows: TokenizedRow[];
 }
 
 const DAY_MS = 86_400_000;
@@ -448,20 +466,34 @@ function playbookFor(category: string | null): Playbook {
   return GENERIC_PLAYBOOK;
 }
 
-/** Keep a generated step inside the dashboard's stated 60–400 character band. */
+/** Keep a generated step inside the gate's 20–600 character band, with margin to spare. */
 function fitStep(text: string): string {
-  if (text.length <= 400) return text;
-  const cut = text.slice(0, 397);
+  if (text.length <= 580) return text;
+  const cut = text.slice(0, 577);
   const at = cut.lastIndexOf(' ');
-  return `${cut.slice(0, at > 300 ? at : 397)}...`;
+  return `${cut.slice(0, at > 400 ? at : 577)}...`;
+}
+
+/** A whole-dollar figure in the words the farm plans quote it: $3,000. */
+function money(n: number): string {
+  return `$${n.toLocaleString('en-US')}`;
 }
 
 /**
- * One protocol's farm plan: setup, the category's core action, its weekly mechanic, a duration
- * step shaped by the protocol's age, and the playbook's risk and exit step. Every step names the
- * protocol, a chain, a size band and a gas figure, so it reads as instructions for this week.
+ * One protocol's farm plan: six steps, seven for a watchlist protocol. Setup states its cost
+ * ("Setup about $X"); the category playbook gives the core action and the weekly mechanic, whose
+ * "about N minutes a week" the mechanic quotes; a momentum line read from the sign of the
+ * protocol's own 7-day TVL change is appended to the mechanic; a hold-and-exit discipline step
+ * states a horizon in weeks tied to the protocol's listed age (older protocols get the shorter
+ * horizon) with claim and vesting checks; a records step keeps the evidence; the playbook's risk
+ * step closes. A watchlist protocol also gets a priority step after setup. Every fact in the plan
+ * is the row's own — name, chains, TVL tier, trend, age, category — interpolated, never hand-set.
  */
-export function farmStepsFor(p: SnapshotProtocol, ageYears: number): { steps: string[]; setupUsd: number; weeklyMin: number } {
+export function farmStepsFor(
+  p: SnapshotProtocol,
+  ageYears: number,
+  opts: { watchlist: boolean; watchlistSize: number },
+): { steps: string[]; setupUsd: number; weeklyMin: number; holdWeeks: number } {
   const band = sizeBand(p.tvl_usd);
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const book = playbookFor(p.category);
@@ -476,16 +508,36 @@ export function farmStepsFor(p: SnapshotProtocol, ageYears: number): { steps: st
     weeklyMin: book.weeklyMin,
   };
   const holdWeeks = ageYears >= 3 ? 6 : ageYears >= 1 ? 8 : 12;
+  const ageText = ageYears >= 1 ? `about ${ageYears.toFixed(1)} years` : 'under a year';
+  const change = p.change_7d;
+  const momentum =
+    change !== null && change > 0
+      ? `Momentum: ${p.name}'s TVL rose ${change.toFixed(2)}% in the snapshot week, so bring the second tranche forward to week two instead of week four, while the growth is being measured.`
+      : change !== null && change < 0
+        ? `Momentum: ${p.name}'s TVL fell ${Math.abs(change).toFixed(2)}% in the snapshot week, so stage in smaller: half now, half only after a weekly check shows TVL holding, with a tight review until the trend turns.`
+        : `Momentum: no clear 7-day TVL trend is recorded for ${p.name}, so stage in evenly — half now, half in week three — and let duration, not timing, do the work.`;
+  const discipline =
+    `Hold and exit discipline: the stated horizon is ${holdWeeks} weeks — ${p.name} has run ${ageText} with no token recorded, and older protocols get the shorter horizon. ` +
+    (p.chains.length > 1
+      ? `In week three, repeat the core action on a second chain (${ctx.rest}) at a quarter of the size. `
+      : `Keep the balance above the starting size for the whole horizon; duration is the signal one-off farmers cannot copy. `) +
+    `Before claiming anything, check ${p.name}'s official channels for the claim window and read the vesting terms: if rewards vest, note the unlock dates, and never pay a third party to claim, unlock or fast-track them.`;
+  const records =
+    `Keep records from day one: log every action in a simple sheet — date, action, transaction count, gas paid and the running total cost — and screenshot the position monthly. If ${p.name} ever snapshots balances or opens a claim, that log is the evidence the position was real, early and yours.`;
   const steps = [
-    `Set up a fresh wallet for ${p.name} and fund it on ${chain} with ${band.text} of working capital plus gas money (${ctx.gas} on ${chain}). Setup takes about 20 minutes; keep the seed phrase offline and bookmark the official app instead of trusting search links.`,
+    `Setup about ${money(band.mid)}: fund a fresh wallet for ${p.name} on ${chain} with ${band.text} of working capital plus gas money (${ctx.gas} on ${chain}). ${p.chains.length > 1 ? `${p.name} runs on ${p.chains.length} chains; start on ${chain} and expand later. ` : ''}Setup takes about 20 minutes; keep the seed phrase offline and bookmark the official app instead of trusting search links.`,
+    ...(opts.watchlist
+      ? [
+          `Watchlist priority: ${p.name} is one of the ${opts.watchlistSize} protocols on the snapshot's own watchlist, the names the house tracks by name — so run this plan first, review it at the top of the weekly session, and let it set the week's budget before any other position.`,
+        ]
+      : []),
     book.action(ctx),
-    book.mechanic(ctx),
-    p.chains.length > 1
-      ? `Hold the position for at least ${holdWeeks} weeks. ${p.name} runs on ${p.chains.length} chains (${ctx.chainList}), so in week three repeat the core action on a second chain with a quarter of the size — multi-chain activity is cheap to add and hard to fake.`
-      : `Hold the position for at least ${holdWeeks} weeks without withdrawing below the starting balance. ${p.name} has run ${ageYears >= 1 ? `about ${ageYears.toFixed(1)} years` : 'for under a year'} with no token recorded, and duration is the signal one-off farmers cannot copy.`,
+    `${book.mechanic(ctx).replace('Budget ', 'Budget about ')} ${momentum}`,
+    discipline,
+    records,
     book.risk(ctx),
   ].map(fitStep);
-  return { steps, setupUsd: band.mid, weeklyMin: book.weeklyMin };
+  return { steps, setupUsd: band.mid, weeklyMin: book.weeklyMin, holdWeeks };
 }
 
 /** Score every eligible launch candidate — watchlist and screened rest alike — and rank them all. */
@@ -516,7 +568,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // other pre-token protocol that passed the launch screen — so ranking is a single sort.
   const ranked = [...scored].sort(byRank);
   const rows: RadarRow[] = ranked.map((s, i) => {
-    const farm = farmStepsFor(s.p, s.ageYears);
+    const farm = farmStepsFor(s.p, s.ageYears, { watchlist: watch.has(s.p.slug), watchlistSize: snapshot.watchlist.length });
     return {
       slug: s.p.slug,
       name: s.p.name,
@@ -536,8 +588,24 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       farm_steps: farm.steps,
       est_setup_usd: farm.setupUsd,
       est_weekly_min: farm.weeklyMin,
+      hold_weeks: farm.holdWeeks,
     };
   });
+  // The calibration set, shown in full on the dashboard's Tokenized tab: every protocol that
+  // already records a token, with the market-cap-to-TVL ratio the multiples are medians of where
+  // the snapshot records a market cap at all. Ordered by TVL, then slug, so the file is stable.
+  const tokenizedRows: TokenizedRow[] = snapshot.protocols
+    .filter((p) => !isPreToken(p))
+    .map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      symbol: p.symbol,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      mcap_usd: p.mcap_usd,
+      ratio: p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 ? Math.round((p.mcap_usd / p.tvl_usd) * 10000) / 10000 : null,
+    }))
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const board: BoardRow[] = rows.map((r) => ({
     slug: r.slug,
     name: r.name,
@@ -578,6 +646,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: rows.filter((r) => !r.watchlist).length,
     live_size: snapshot.protocols.length - preToken.length,
     rows,
+    tokenized_rows: tokenizedRows,
   };
   return { board, radar };
 }
