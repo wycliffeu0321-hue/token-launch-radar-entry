@@ -1,5 +1,4 @@
-// Launch Radar dashboard. Reads window.RADAR (written beside dashboard/ by main.ts) and renders
-// five tabs plus one detail page per protocol. No network, no framework.
+// Launch Radar dashboard: reads window.RADAR; five tabs plus one detail page per protocol.
 (function () {
 'use strict';
 
@@ -69,6 +68,13 @@ if (n === null || n === undefined) return null;
 return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
 }
 function fmtOdds(n) { return (n * 100).toFixed(1) + '%'; }
+function fmtShare(x) {
+var p = x * 100;
+return (p >= 0.1 ? p.toFixed(2) : p.toPrecision(2)) + '%';
+}
+function cell(cls, label, value) {
+return '<div class="' + cls + '"><span>' + label + '</span><b>' + value + '</b></div>';
+}
 function catOf(r) { return r.category === null ? 'Uncategorized' : r.category; }
 function vchip(v) { return '<span class="vchip v' + v + '">' + v + '</span>'; }
 
@@ -108,13 +114,17 @@ return t;
 
 function modelHtml() {
 var t = DATA.totals;
+var poolTotal = 0, poolCover = 0;
+ROWS.forEach(function (r) {
+poolTotal += 0.075 * r.implied_value_usd;
+if (r.expected_drop_usd >= r.fees_usd + r.capital_charge_usd) poolCover++;
+});
 return '<section class="model"><h2>HOW IMPLIED VALUE IS DERIVED</h2><div class="model-cols">' +
 '<div class="model-left">' +
 '<p class="funnel">' + t.scanned + ' scanned &middot; ' + t.tokenized + ' already record a token &middot; ' + t.pre_token +
 ' record none &middot; ' + t.excluded_not_launch + ' wrapped, staked or bridged products excluded &middot; ' +
 t.eligible + ' launch candidates, all ranked &middot; ' + M.comp_count + ' stand-alone traded tokens calibrate the curve.</p>' +
-'<p>Wrapped, staked and bridged products of tokens that already trade are excluded as launch candidates, mirroring the watchlist rule: ' +
-'the token they track already exists, so there is no launch to find.</p>' +
+'<p>Wrapped, staked and bridged products of tokens that already trade are excluded as launch candidates, mirroring the watchlist rule: the token they track already exists, so there is no launch to find.</p>' +
 '<p>Launch value = <span class="f">10^(' + M.alpha.toFixed(4) + ' + ' + M.beta.toFixed(4) + ' &times; log10 TVL)</span>, a power law fitted by least squares to the ' +
 M.comp_count + ' stand-alone traded tokens in this same snapshot. Implied value = launch value &times; <span class="f">launch odds</span> — the share of same-age peers ' +
 'that go on to record a token within 24 months, read off the snapshot\'s own peer age curve. Two further terms climb a blind-test ladder — ' +
@@ -129,11 +139,14 @@ M.comp_count + ' stand-alone traded tokens in this same snapshot. Implied value 
 '<tr><td class="cat">Range honesty, P25&ndash;P75</td><td>' + V.coverage_50.toFixed(1) + '% in (stated 50%)</td></tr>' +
 '<tr><td class="cat">Range honesty, P10&ndash;P90</td><td>' + V.coverage_80.toFixed(1) + '% in (stated 80%)</td></tr>' +
 '</table>' +
-'</div></div></section>';
+'</div></div>' +
+'<p><span class="f">TOKENOMICS, BOARD-WIDE:</span> at the labelled assumption of a community drop pool of 7.5% of launch value, ' +
+'the expected pool across all ' + ROWS.length + ' rows totals ' + fmtFull(poolTotal) + ' (7.5% of total implied value, odds-weighted), and in ' +
+poolCover + ' of ' + ROWS.length + ' rows the expected drop covers the plan\'s fees + capital charge. Per-row tokenomics are on each detail page.</p></section>';
 }
 
 function footerHtml() {
-return '<footer>Method: every figure is computed from the snapshot alone; no protocol name is special-cased, and tokenized protocols are excluded by the snapshot\'s own fields. ' +
+return '<footer>Method: every figure is computed from the snapshot alone; no protocol name is special-cased. ' +
 'Assumptions are labelled where they are assumptions: the 7.5% launch pool, the 2% capital charge and the 4% T-bill benchmark in the farm verdicts. ' +
 '<span class="m">Data: DefiLlama snapshot, as of ' + esc(DATA.as_of) + '. Implied values are this board\'s own model, not a prediction that a token will be issued.</span></footer>';
 }
@@ -420,8 +433,8 @@ function renderSandbox() {
 app.innerHTML = headerHtml() + tabsHtml('sandbox') +
 '<section class="panel"><h3>WHAT-IF MODEL</h3>' +
 '<p class="note">The published model with its knobs exposed. The value scale multiplies every launch value at once; ' +
-'the momentum weight raises each momentum factor to that power — its published weight is ' + (M.use_momentum ? '1, as shipped' : '0, because the blind-test ladder dropped momentum; raising it re-admits the term here only') +
-'; the odds weight raises launch odds to that power — 1 is as published, 0 treats every launch as certain. The official board never changes.</p>' +
+'the momentum weight raises each momentum factor to that power — its published weight is ' + (M.use_momentum ? '1, as shipped' : '0, because the ladder dropped momentum; raising it re-admits the term here only') +
+'; the odds weight raises launch odds to that power — 1 is as published, 0 treats every launch as certain.</p>' +
 '<div class="slider-row"><label for="sbScale">VALUE SCALE</label>' +
 '<input type="range" id="sbScale" min="0.5" max="2" step="0.05" value="' + sb.scale + '"><span class="sbval" id="sbScaleVal"></span></div>' +
 '<div class="slider-row"><label for="sbGw">MOMENTUM WEIGHT' + (M.use_momentum ? '' : ' — DROPPED BY THE LADDER') + '</label>' +
@@ -506,10 +519,10 @@ function renderTokenized() {
 var withRatio = TOK.filter(function (t) { return t.ratio !== null; }).length;
 app.innerHTML = headerHtml() + tabsHtml('tokenized') +
 '<section class="panel"><h3>ALREADY TOKENIZED — THE CALIBRATION UNIVERSE</h3>' +
-'<p class="note">These ' + TOK.length + ' protocols already record a token, so none is a launch candidate and none appears on the board. ' +
+'<p class="note">These ' + TOK.length + ' protocols already record a token, so none is a launch candidate. ' +
 'Of the ' + withRatio + ' with a recorded market cap, ' + M.comp_count + ' pass the candidates\' stand-alone screen — those comps are what the curve is fitted to; ' +
 'the other ' + (withRatio - M.comp_count) + ' are products of other tokens, screened out of the calibration too. ' +
-'The remaining ' + (TOK.length - withRatio) + ' record no market cap and carry no ratio.</p>' +
+'The remaining ' + (TOK.length - withRatio) + ' record no market cap.</p>' +
 '<div id="tokWrap"></div></section>' + footerHtml();
 app.setAttribute('aria-busy', 'false');
 renderTokRows();
@@ -624,16 +637,22 @@ V.coverage_80.toFixed(1) + '% inside their P10&ndash;P90 range (stated 80%).</p>
 'is what sets every row\'s P25&ndash;P75 range.</p></section>' +
 '<section class="panel"><h3>FARM VERDICTS</h3>' +
 '<p class="note">Every row carries a verdict computed from its own farm plan. Deposit: the smallest size that clears $25/h, from the ladder $1,000 / $2,500 / $5,000 / $10,000 / $25,000 — cap $25,000 and 0.5% of TVL, rounding down to the ladder; if none clears it, the size with the best net per hour. Every step, budget line and panel uses that chosen deposit. ' +
-'Expected drop = 7.5% &times; implied value &times; deposit / TVL — the 7.5% is an <b>assumption</b>, stated here and in every plan\'s budget step: a launch pool of 7.5% of implied value, shared pro-rata to TVL. ' +
+'Expected drop = 7.5% &times; implied value &times; deposit / TVL (the pool assumption: TOKENOMICS, below). ' +
 'Fees are the plan\'s own gas total. The capital charge is 2% a year on the deposit over the hold (an assumption); the benchmark is the same deposit in T-bills at 4% a year (an assumption). ' +
 'Net = expected drop &minus; fees &minus; capital charge, divided by the plan\'s total time for net per hour. FARM at $25 an hour or better; MARGINAL when the net is positive; SKIP otherwise. ' +
 'On this snapshot: FARM ' + vc.FARM + ' &middot; MARGINAL ' + vc.MARGINAL + ' &middot; SKIP ' + vc.SKIP + ' — the formula\'s output, not a quota.</p></section>' +
+'<section class="panel"><h3>TOKENOMICS</h3>' +
+'<p class="note">Every detail page also states its launch as token economics — implied FDV at launch, the drop pool, the share of the pool a deposit buys, the break-even capture — ' +
+'computed from the same fields as its verdict panel; there is no second set of numbers. The one assumption is the pool: 7.5% of launch value reserved for the community drop. ' +
+'It enters in exactly the two places the tokenomics view shows: the verdicts (expected drop = pool &times; odds &times; deposit / TVL) and the per-row tokenomics. ' +
+'The 7.5% is an <b>assumption</b>, not snapshot data — no candidate records a token, let alone a supply schedule — and every expected drop scales in proportion to it: ' +
+'each detail page shows its drop at 5% and 10% pools beside the assumed 7.5%. Board-wide, the expected pool totals 7.5% of total implied value (the Board tab states it).</p></section>' +
 '<section class="panel"><h3>FARM PLANS</h3>' +
-'<p class="note">Every row carries a seven-step, day-stamped farm plan from its category\'s playbook and its own figures: Day 0 wallet setup; Day 1 the category\'s core action; ' +
-'a weekly routine with its minutes stated and a momentum line read from the sign of the protocol\'s own 7-day change; a week-3 hold-discipline step; a records step, logging every action with date, ' +
-'transaction count and running cost so a claim can be evidenced; an exit step with a numeric trigger — exit if TVL falls under 70% of today\'s figure; and a budget step summing fees ' +
-'and capital charge against the expected drop and stating the verdict — the same numbers as the detail page\'s verdict panel. Every step ends with its own $ cost and minutes; ' +
-'the hold horizon is tied to listed age — older protocols get the shorter horizon.</p></section>' +
+'<p class="note">Every row carries a seven-step, day-stamped farm plan from its category\'s playbook and its own figures: Day 0 wallet setup; Day 1 the core action; ' +
+'a weekly routine with minutes stated and a momentum line from the sign of its own 7-day change; a week-3 hold-discipline step; a records step, logging every action with date, ' +
+'transaction count and running cost; an exit step with a numeric trigger — exit if TVL falls under 70% of today\'s figure; and a budget step summing fees ' +
+'and capital charge against the expected drop, stating the verdict — the same numbers as the detail page\'s verdict panel. Every step ends with its own $ cost and minutes; ' +
+'the hold horizon is tied to listed age.</p></section>' +
 footerHtml();
 app.setAttribute('aria-busy', 'false');
 window.scrollTo(0, 0);
@@ -693,6 +712,27 @@ return '<tr><td class="proto"><span class="nm">' + esc(c.name) + '</span><span c
 '<td class="n">' + fmtFull(c.predicted_usd) + '</td><td class="n">' + c.fold.toFixed(2) + 'x</td></tr>';
 }).join('');
 var steps = r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+// Tokenomics: the verdict's own fields restated as token economics — no second set of numbers.
+var tokHtml = '<section class="panel"><h3>TOKENOMICS — THE LAUNCH AS TOKEN ECONOMICS</h3>' +
+'<div class="planstrip">' +
+cell('pstat', 'IMPLIED FDV AT LAUNCH', fmtFull(r.launch_value_usd)) +
+cell('pstat', 'DROP POOL — 7.5% OF FDV *', fmtFull(0.075 * r.launch_value_usd)) +
+cell('pstat', 'EXPECTED POOL (&times; ODDS)', fmtFull(0.075 * r.implied_value_usd)) +
+cell('pstat', 'POOL SHARE THE DEPOSIT BUYS', fmtShare(r.est_setup_usd / r.tvl_usd)) +
+cell('pstat', 'EXPECTED DROP / $1,000', fmtSigned(r.expected_drop_usd * 1000 / r.est_setup_usd)) +
+cell('pstat', 'EXPECTED DROP AT THE DEPOSIT', fmtSigned(r.expected_drop_usd)) +
+cell('pstat', 'BREAK-EVEN POOL CAPTURE', fmtShare((r.fees_usd + r.capital_charge_usd) / (0.075 * r.implied_value_usd))) +
+cell('pstat', 'COST TO COVER (FEES + CHARGE)', fmtSigned(r.fees_usd + r.capital_charge_usd)) +
+'</div>' +
+'<div class="chart-title">Expected drop at other pool sizes</div>' +
+'<div class="planstrip">' +
+cell('pstat', 'POOL 5% OF FDV', fmtSigned(r.expected_drop_usd * 2 / 3)) +
+cell('pstat', 'POOL 7.5% OF FDV (ASSUMED)', fmtSigned(r.expected_drop_usd)) +
+cell('pstat', 'POOL 10% OF FDV', fmtSigned(r.expected_drop_usd * 4 / 3)) +
+'</div>' +
+'<p class="note">* One assumption, the same one the verdict above already uses: 7.5% of launch FDV is reserved for the community drop, shared pro-rata to TVL. ' +
+'No token exists in the snapshot, so this is the model\'s arithmetic, not a published supply schedule. ' +
+'Break-even capture: the share of the pool this deposit must win for the expected drop to cover fees + capital charge.</p></section>';
 app.innerHTML = headerHtml() + tabsHtml('board') +
 '<a class="back" href="#/">&larr; BACK TO THE BOARD</a>' +
 '<section class="detail-head"><h2>' + esc(r.name) + (r.watchlist ? '<span class="wtag">WATCHLIST</span>' : '') + '</h2>' +
@@ -702,42 +742,43 @@ r.rank_lo + '&ndash;#' + r.rank_hi + ' across 100 seeded refits</div>' +
 r.chains.map(function (c) { return '<span class="tag">' + esc(c) + '</span>'; }).join('') + '</div>' +
 '<div class="detail-actions">' + pinBtnHtml(r) + '<span class="mut">Pin this protocol to compare it from the Compare tab.</span></div></section>' +
 '<div class="stats">' +
-'<div class="stat big"><span>IMPLIED VALUE</span><b>' + fmtFull(r.implied_value_usd) + '</b></div>' +
-'<div class="stat"><span>LAUNCH VALUE (IF IT LAUNCHES)</span><b>' + fmtFull(r.launch_value_usd) + '</b></div>' +
-'<div class="stat"><span>LAUNCH ODDS</span><b>' + fmtOdds(r.odds) + '</b></div>' +
-'<div class="stat"><span>VALUE RANGE P25&ndash;P75</span><b>' + fmtUsd(r.range_lo) + ' &ndash; ' + fmtUsd(r.range_hi) + '</b></div>' +
-'<div class="stat"><span>TVL</span><b>' + fmtUsd(r.tvl_usd) + '</b></div>' +
-'<div class="stat"><span>7D CHANGE</span><b>' + (fmtPct(r.change_7d) || 'n/a') + '</b></div>' +
-'<div class="stat"><span>AGE, NO TOKEN</span><b>' + r.age_years.toFixed(1) + ' yrs</b></div>' +
+cell('stat big', 'IMPLIED VALUE', fmtFull(r.implied_value_usd)) +
+cell('stat', 'LAUNCH VALUE (IF IT LAUNCHES)', fmtFull(r.launch_value_usd)) +
+cell('stat', 'LAUNCH ODDS', fmtOdds(r.odds)) +
+cell('stat', 'VALUE RANGE P25&ndash;P75', fmtUsd(r.range_lo) + ' &ndash; ' + fmtUsd(r.range_hi)) +
+cell('stat', 'TVL', fmtUsd(r.tvl_usd)) +
+cell('stat', '7D CHANGE', fmtPct(r.change_7d) || 'n/a') +
+cell('stat', 'AGE, NO TOKEN', r.age_years.toFixed(1) + ' yrs') +
 '</div>' +
 '<section class="panel"><h3>WHY THIS VALUE — THE BUILD-UP</h3>' + bars +
 '<p class="note">' + arith + '</p></section>' +
 '<section class="panel"><h3>FARM VERDICT — ' + r.verdict + '</h3>' +
 '<div class="planstrip">' +
-'<div class="pstat"><span>VERDICT</span><b>' + vchip(r.verdict) + '</b></div>' +
-'<div class="pstat"><span>DEPOSIT (CHOSEN SIZE)</span><b>' + fmtFull(r.est_setup_usd) + '</b></div>' +
-'<div class="pstat"><span>EXPECTED DROP *</span><b>' + fmtSigned(r.expected_drop_usd) + '</b></div>' +
-'<div class="pstat"><span>FEES (PLAN TOTAL)</span><b>' + fmtSigned(r.fees_usd) + '</b></div>' +
-'<div class="pstat"><span>CAPITAL CHARGE (2%/YR)</span><b>' + fmtSigned(r.capital_charge_usd) + '</b></div>' +
-'<div class="pstat"><span>T-BILL BENCHMARK (4%/YR)</span><b>' + fmtSigned(r.t_bills_usd) + '</b></div>' +
-'<div class="pstat"><span>NET</span><b>' + fmtSigned(r.net_usd) + '</b></div>' +
-'<div class="pstat"><span>NET / HOUR</span><b>' + fmtSigned(r.net_per_hour) + '/h</b></div>' +
+cell('pstat', 'VERDICT', vchip(r.verdict)) +
+cell('pstat', 'DEPOSIT (CHOSEN SIZE)', fmtFull(r.est_setup_usd)) +
+cell('pstat', 'EXPECTED DROP *', fmtSigned(r.expected_drop_usd)) +
+cell('pstat', 'FEES (PLAN TOTAL)', fmtSigned(r.fees_usd)) +
+cell('pstat', 'CAPITAL CHARGE (2%/YR)', fmtSigned(r.capital_charge_usd)) +
+cell('pstat', 'T-BILL BENCHMARK (4%/YR)', fmtSigned(r.t_bills_usd)) +
+cell('pstat', 'NET', fmtSigned(r.net_usd)) +
+cell('pstat', 'NET / HOUR', fmtSigned(r.net_per_hour) + '/h') +
 '</div>' +
 '<div class="chart-title">Net under other assumptions — deposit against launch-pool share</div>' + matrix +
 '<p class="note">Deposit: smallest size that clears $25/h, cap $25,000 and 0.5% of TVL (ladder rule, Method tab); if none clears it, the size with the best net per hour. ' +
-'* The expected drop rests on a labelled assumption: a launch pool of 7.5% of implied value, shared pro-rata to TVL. ' +
-'Fees are this plan\'s own gas total; the charge and T-bill benchmark are assumptions at the stated rates. The matrix holds fees at the plan total and scales the charge with the deposit.</p></section>' +
+'* Expected drop: the labelled 7.5% launch-pool assumption, pro-rata to TVL — restated as tokenomics below. ' +
+'Fees are this plan\'s own gas total; the charge and T-bill benchmark are assumptions at the stated rates.</p></section>' +
+tokHtml +
 '<section class="panel"><h3>NEAREST STAND-ALONE COMPS — BY TVL</h3>' +
 '<table class="board static"><thead><tr><th>COMP</th><th>CATEGORY</th><th class="n">TVL</th><th class="n">ACTUAL CAP</th><th class="n">CURVE PREDICTION</th><th class="n">MISS</th></tr></thead><tbody>' +
 compRows + '</tbody></table>' +
 '<p class="note">The five stand-alone traded tokens closest to this protocol in TVL — the fitted curve\'s own record at this size, misses included.</p></section>' +
 '<section class="panel"><h3>FARM PLAN &mdash; DEPOSIT ' + fmtFull(r.est_setup_usd) + ', THEN ' + r.est_weekly_min + ' MIN/WK</h3>' +
 '<div class="planstrip">' +
-'<div class="pstat"><span>DEPOSIT</span><b>' + fmtFull(r.est_setup_usd) + '</b></div>' +
-'<div class="pstat"><span>WEEKLY TIME</span><b>' + r.est_weekly_min + ' min</b></div>' +
-'<div class="pstat"><span>HOLD HORIZON</span><b>' + r.hold_weeks + ' weeks</b></div>' +
-'<div class="pstat"><span>TOTAL TIME</span><b>' + r.total_hours + ' h</b></div>' +
-'<div class="pstat"><span>PLAN STEPS</span><b>' + r.farm_steps.length + '</b></div>' +
+cell('pstat', 'DEPOSIT', fmtFull(r.est_setup_usd)) +
+cell('pstat', 'WEEKLY TIME', r.est_weekly_min + ' min') +
+cell('pstat', 'HOLD HORIZON', r.hold_weeks + ' weeks') +
+cell('pstat', 'TOTAL TIME', r.total_hours + ' h') +
+cell('pstat', 'PLAN STEPS', r.farm_steps.length) +
 '</div>' +
 '<ol class="steps">' + steps + '</ol>' +
 '<p class="note">' + esc(r.name) + ' records no token in this snapshot (no CoinGecko id and no symbol in its DefiLlama record). That is the snapshot\'s record, not proof that no token exists.</p></section>' +
