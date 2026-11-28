@@ -42,9 +42,6 @@ export class SnapshotError extends Error {
   }
 }
 
-/** Total rows on the board: every watchlist protocol plus the strongest of the rest. */
-export const BOARD_SIZE = 180;
-
 /** One row of board.json: the gate's five fields and nothing else. */
 export interface BoardRow {
   slug: string;
@@ -491,7 +488,7 @@ export function farmStepsFor(p: SnapshotProtocol, ageYears: number): { steps: st
   return { steps, setupUsd: band.mid, weeklyMin: book.weeklyMin };
 }
 
-/** Score every pre-token protocol, then take the watchlist plus the strongest of the rest. */
+/** Score every eligible launch candidate — watchlist and screened rest alike — and rank them all. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const refs = referenceMultiples(snapshot);
   const watch = new Set(snapshot.watchlist);
@@ -514,13 +511,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   const byRank = (a: (typeof scored)[number], b: (typeof scored)[number]): number =>
     b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0);
-  const chosen = new Map<string, (typeof scored)[number]>();
-  for (const s of scored) if (watch.has(s.p.slug)) chosen.set(s.p.slug, s);
-  for (const s of [...scored].sort(byRank)) {
-    if (chosen.size >= BOARD_SIZE) break;
-    if (!chosen.has(s.p.slug)) chosen.set(s.p.slug, s);
-  }
-  const ranked = [...chosen.values()].sort(byRank);
+  // The board is complete: every eligible candidate is ranked, not a top slice of them. The
+  // scored set already holds exactly the eligible protocols — every watchlist member plus every
+  // other pre-token protocol that passed the launch screen — so ranking is a single sort.
+  const ranked = [...scored].sort(byRank);
   const rows: RadarRow[] = ranked.map((s, i) => {
     const farm = farmStepsFor(s.p, s.ageYears);
     return {
